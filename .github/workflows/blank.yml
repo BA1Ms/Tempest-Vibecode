@@ -1,19 +1,31 @@
-name: Tempest V11 Compact Build
-on: [workflow_dispatch]
+name: Tempest V11 XZ Build
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/tempest-v11-build.yml'
+      - '.github/workflows/tempest-v11-xz-build.yml'
+      - '**/*.tar.xz'
+      - '**/*.txz'
+      - '**/*.tar'
+      - '**/*.tar.gz'
+      - '**/tempest-v11-solid-upload.zip'
+      - 'tempest-v11-solid-upload/**' 
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Locate and extract V11 project
+      - name: Unpack updated solid V11 archive
         shell: bash
         run: |
           python3 - <<'PYTHON'
           from pathlib import Path, PurePosixPath
-          from zipfile import ZipFile
+          from tarfile import open as taropen, TarError
+          from zipfile import ZipFile, BadZipFile
+          from io import BytesIO
           import hashlib
-          import io
           import os
           import shutil
           
@@ -21,97 +33,100 @@ jobs:
           target = Path(os.environ["RUNNER_TEMP"]) / "tempest-v11"
           wheel = "src/main/java/com/example/tempest/SkillWheelScreen.java"
           required = (
-              wheel, "src/main/java/com/example/tempest/FlightOverlay.java",
+              wheel, "src/main/java/com/example/tempest/WebSwing.java",
+              "src/main/java/com/example/tempest/WebPayload.java",
               "src/main/resources/assets/tempestslime/models/item/fx_blade_fade3.json",
               "scripts/verify_v9.py", "gradlew", "build.gradle", "settings.gradle",
               "gradle/wrapper/gradle-wrapper.jar",
           )
           
-          def source_prefix(archive):
-              names = set(archive.namelist())
-              for entry in sorted(names):
-                  if entry == wheel or entry.endswith("/" + wheel):
-                      prefix = entry[:-len(wheel)]
-                      if all(prefix + name in names for name in required):
-                          return prefix
+          def check(data, label):
+              try:
+                  with taropen(fileobj=BytesIO(data), mode="r:*") as tar:
+                      names = {m.name for m in tar.getmembers() if m.isfile()}
+                      for name in sorted(names):
+                          if name == wheel or name.endswith("/" + wheel):
+                              prefix = name[:-len(wheel)]
+                              if all(prefix + p in names for p in required):
+                                  return label, data, prefix
+              except (TarError, OSError, EOFError) as exc:
+                  print("Invalid compressed project:", label, str(exc))
               return None
           
-          def candidates(data, label, allow_inner=True):
-              try:
-                  with ZipFile(io.BytesIO(data)) as archive:
-                      prefix = source_prefix(archive)
-                      if prefix is not None:
-                          if archive.testzip() is None:
-                              yield label, data, prefix
-                          return
-                      if allow_inner:
-                          for name in archive.namelist():
-                              if name.lower().endswith(".zip"):
-                                  print("Checking embedded archive:", label + " -> " + name)
-                                  yield from candidates(archive.read(name), label + " -> " + name, False)
-              except (OSError, ValueError, RuntimeError) as e:
-                  print("Skipping unreadable archive:", label, str(e))
-              except Exception as e:
-                  # BadZipFile and unsupported compression are reported with the file name.
-                  print("Skipping unreadable archive:", label, str(e))
-          
-          archives = sorted(p for p in repo.rglob("*")
-                            if p.is_file() and p.suffix.lower() == ".zip"
-                            and ".git" not in p.relative_to(repo).parts)
-          expected = repo / "tempest-v11-project.zip"
-          if expected in archives:
-              archives.remove(expected)
-              archives.insert(0, expected)
-          matches = {}
-          for path in archives:
-              label = str(path.relative_to(repo))
-              print("Checking repository archive:", label)
-              for match in candidates(path.read_bytes(), label):
-                  key = hashlib.sha256(match[1]).hexdigest()
-                  matches.setdefault(key, match)
-              if path == expected and matches:
-                  break
-          
           target.mkdir(parents=True, exist_ok=True)
-          if len(matches) == 1:
-              label, data, prefix = next(iter(matches.values()))
-              print("Using V11 project:", label)
-              with ZipFile(io.BytesIO(data)) as archive:
-                  for entry in archive.infolist():
-                      if entry.is_dir() or not entry.filename.startswith(prefix):
-                          continue
-                      relative = PurePosixPath(entry.filename[len(prefix):])
-                      if relative.is_absolute() or ".." in relative.parts:
-                          raise SystemExit("Unsafe archive path: " + entry.filename)
-                      output = target.joinpath(*relative.parts)
-                      output.parent.mkdir(parents=True, exist_ok=True)
-                      output.write_bytes(archive.read(entry))
-          elif len(matches) > 1:
-              print("Multiple different V11 archives were found:")
-              for label, _, _ in matches.values():
-                  print(" -", label)
-              raise SystemExit("::error::Keep the desired archive at tempest-v11-project.zip in the repository root, or remove duplicates.")
+          exact = repo / "tempest-v11-project.tar.xz"
+          matches = {}
+          if exact.is_file():
+              result = check(exact.read_bytes(), exact.name)
+              if result is None:
+                  raise SystemExit("::error::The uploaded tempest-v11-project.tar.xz is not a complete updated V11 project.")
+              matches[hashlib.sha256(result[1]).hexdigest()] = result
           else:
+              # Support renamed archives, folders, and the outer two-file upload ZIP.
+              for p in sorted(repo.rglob("*")):
+                  if not p.is_file() or ".git" in p.relative_to(repo).parts:
+                      continue
+                  name = p.name.lower()
+                  label = str(p.relative_to(repo))
+                  if name.endswith((".tar.xz", ".txz", ".tar", ".tar.gz", ".tgz")):
+                      result = check(p.read_bytes(), label)
+                      if result:
+                          matches.setdefault(hashlib.sha256(result[1]).hexdigest(), result)
+                  elif name.endswith(".zip"):
+                      try:
+                          with ZipFile(p) as z:
+                              for member in z.namelist():
+                                  if member.lower().endswith((".tar.xz", ".txz", ".tar", ".tar.gz", ".tgz")):
+                                      result = check(z.read(member), label + " -> " + member)
+                                      if result:
+                                          matches.setdefault(hashlib.sha256(result[1]).hexdigest(), result)
+                      except (BadZipFile, OSError, RuntimeError):
+                          print("Skipping unreadable ZIP:", label)
+          
+          if not matches:
+              # Some archive utilities unpack the .tar.xz automatically.
               loose = []
-              for marker in repo.rglob("SkillWheelScreen.java"):
+              for marker in repo.rglob("WebSwing.java"):
                   if ".git" in marker.relative_to(repo).parts:
                       continue
                   root = marker.parents[len(PurePosixPath(wheel).parts)-1]
-                  if all((root / name).is_file() for name in required):
+                  if root.is_relative_to(repo) and all((root / name).is_file() for name in required):
                       loose.append(root)
               if len(loose) == 1:
                   root = loose[0]
-                  print("Using unpacked V11 project:", root.relative_to(repo))
+                  print("Building extracted updated V11 project from:", root.relative_to(repo))
                   for name in ("src", "gradle", "scripts", "art"):
                       if (root / name).is_dir():
                           shutil.copytree(root / name, target / name, dirs_exist_ok=True)
                   for name in ("build.gradle", "settings.gradle", "gradle.properties", "gradlew", "gradlew.bat", "LICENSE", "README.md"):
                       if (root / name).is_file():
                           shutil.copyfile(root / name, target / name)
-              else:
-                  print("Files in repository root:", ", ".join(p.name for p in sorted(repo.iterdir()) if p.name != ".git"))
-                  print("ZIP files found:", ", ".join(str(p.relative_to(repo)) for p in archives) or "none")
-                  raise SystemExit("::error::No unique V11 project found on this branch. Commit the V11 project ZIP to the branch selected in Run workflow.")
+                  raise SystemExit(0)
+              print("Repository root:", ", ".join(p.name for p in sorted(repo.iterdir()) if p.name != ".git"))
+              print("Committed files (first 40):")
+              files = (p for p in sorted(repo.rglob("*")) if p.is_file() and ".git" not in p.relative_to(repo).parts)
+              from itertools import islice
+              for file in islice(files, 40):
+                  print(" -", file.relative_to(repo))
+              raise SystemExit("::error::Commit the new tempest-v11-project.tar.xz or the solid upload ZIP to the branch being built.")
+          if len(matches) > 1:
+              print("Multiple updated V11 projects:", ", ".join(m[0] for m in matches.values()))
+              raise SystemExit("::error::Put the intended project at tempest-v11-project.tar.xz in the repository root.")
+          label, data, prefix = next(iter(matches.values()))
+          print("Building updated V11 project from:", label)
+          with taropen(fileobj=BytesIO(data), mode="r:*") as tar:
+              for member in tar:
+                  if not member.isfile() or not member.name.startswith(prefix):
+                      continue
+                  rel = PurePosixPath(member.name[len(prefix):])
+                  if rel.is_absolute() or ".." in rel.parts or not rel.parts:
+                      raise SystemExit("Unsafe project path: " + member.name)
+                  output = target.joinpath(*rel.parts)
+                  output.parent.mkdir(parents=True, exist_ok=True)
+                  with tar.extractfile(member) as src:
+                      output.write_bytes(src.read())
+                  output.chmod(member.mode & 0o777)
+          print("Extraction complete.")
           PYTHON
       - name: Verify V11 source, models and dissolve assets
         working-directory: ${{ runner.temp }}/tempest-v11
