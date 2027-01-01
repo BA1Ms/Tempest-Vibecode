@@ -1,0 +1,131 @@
+name: Tempest V11 Compact Build
+on: [workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack updated solid V11 archive
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path, PurePosixPath
+          from tarfile import open as taropen, TarError
+          from zipfile import ZipFile, BadZipFile
+          from io import BytesIO
+          import hashlib
+          import os
+          
+          repo = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+          target = Path(os.environ["RUNNER_TEMP"]) / "tempest-v11"
+          wheel = "src/main/java/com/example/tempest/SkillWheelScreen.java"
+          required = (
+              wheel, "src/main/java/com/example/tempest/WebSwing.java",
+              "src/main/java/com/example/tempest/WebPayload.java",
+              "src/main/resources/assets/tempestslime/models/item/fx_blade_fade3.json",
+              "scripts/verify_v9.py", "gradlew", "build.gradle", "settings.gradle",
+              "gradle/wrapper/gradle-wrapper.jar",
+          )
+          
+          def check(data, label):
+              try:
+                  with taropen(fileobj=BytesIO(data), mode="r:xz") as tar:
+                      names = {m.name for m in tar.getmembers() if m.isfile()}
+                      for name in sorted(names):
+                          if name == wheel or name.endswith("/" + wheel):
+                              prefix = name[:-len(wheel)]
+                              if all(prefix + p in names for p in required):
+                                  return label, data, prefix
+              except (TarError, OSError, EOFError) as exc:
+                  print("Invalid compressed project:", label, str(exc))
+              return None
+          
+          target.mkdir(parents=True, exist_ok=True)
+          exact = repo / "tempest-v11-project.tar.xz"
+          matches = {}
+          if exact.is_file():
+              result = check(exact.read_bytes(), exact.name)
+              if result is None:
+                  raise SystemExit("::error::The uploaded tempest-v11-project.tar.xz is not a complete updated V11 project.")
+              matches[hashlib.sha256(result[1]).hexdigest()] = result
+          else:
+              # Support renamed archives, folders, and the outer two-file upload ZIP.
+              for p in sorted(repo.rglob("*")):
+                  if not p.is_file() or ".git" in p.relative_to(repo).parts:
+                      continue
+                  name = p.name.lower()
+                  label = str(p.relative_to(repo))
+                  if name.endswith((".tar.xz", ".txz")):
+                      result = check(p.read_bytes(), label)
+                      if result:
+                          matches.setdefault(hashlib.sha256(result[1]).hexdigest(), result)
+                  elif name.endswith(".zip"):
+                      try:
+                          with ZipFile(p) as z:
+                              for member in z.namelist():
+                                  if member.lower().endswith((".tar.xz", ".txz")):
+                                      result = check(z.read(member), label + " -> " + member)
+                                      if result:
+                                          matches.setdefault(hashlib.sha256(result[1]).hexdigest(), result)
+                      except (BadZipFile, OSError, RuntimeError):
+                          print("Skipping unreadable ZIP:", label)
+          
+          if not matches:
+              print("Repository root:", ", ".join(p.name for p in sorted(repo.iterdir()) if p.name != ".git"))
+              raise SystemExit("::error::Commit the new tempest-v11-project.tar.xz or the solid upload ZIP to the branch being built.")
+          if len(matches) > 1:
+              print("Multiple updated V11 projects:", ", ".join(m[0] for m in matches.values()))
+              raise SystemExit("::error::Put the intended project at tempest-v11-project.tar.xz in the repository root.")
+          label, data, prefix = next(iter(matches.values()))
+          print("Building updated V11 project from:", label)
+          with taropen(fileobj=BytesIO(data), mode="r:xz") as tar:
+              for member in tar:
+                  if not member.isfile() or not member.name.startswith(prefix):
+                      continue
+                  rel = PurePosixPath(member.name[len(prefix):])
+                  if rel.is_absolute() or ".." in rel.parts or not rel.parts:
+                      raise SystemExit("Unsafe project path: " + member.name)
+                  output = target.joinpath(*rel.parts)
+                  output.parent.mkdir(parents=True, exist_ok=True)
+                  with tar.extractfile(member) as src:
+                      output.write_bytes(src.read())
+                  output.chmod(member.mode & 0o777)
+          print("Extraction complete.")
+          PYTHON
+      - name: Verify V11 source, models and dissolve assets
+        working-directory: ${{ runner.temp }}/tempest-v11
+        run: python3 scripts/verify_v9.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: Build mod
+        working-directory: ${{ runner.temp }}/tempest-v11
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon build
+      - name: Verify packaged mod
+        working-directory: ${{ runner.temp }}/tempest-v11
+        shell: bash
+        run: |
+          shopt -s nullglob
+          jars=()
+          for jar in build/libs/*.jar; do
+            case "$jar" in
+              *-sources.jar|*-javadoc.jar|*-dev.jar) continue ;;
+            esac
+            jars+=("$jar")
+          done
+          if [ "${#jars[@]}" -ne 1 ]; then
+            echo "Expected a single built mod JAR, found ${#jars[@]}"
+            exit 1
+          fi
+          python3 scripts/verify_v9.py --jar "${jars[0]}"
+          mkdir -p build/upload
+          cp -- "${jars[0]}" build/upload/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mod
+          path: ${{ runner.temp }}/tempest-v11/build/upload/*.jar
+          if-no-files-found: error
