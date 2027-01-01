@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    " S ",
+    "SDS",
+    " S "
+  ],
+  "key": {
+    "S": "minecraft:slime_ball",
+    "D": "minecraft:diamond"
+  },
+  "result": {
+    "id": "tempestslime:slime_core",
+    "count": 1
+  }
+}
