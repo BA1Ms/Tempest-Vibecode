@@ -1,3 +1,16 @@
+name: Tempest V11 Compact Build
+on: [workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract compact V11 project
+        shell: bash
+        run: |
+          if [ ! -f "$GITHUB_WORKSPACE/tempest-v11-project.zip" ]; then
+            echo "::error::Upload tempest-v11-project.zip to the repository root (do not extract it)."
             exit 1
           fi
           echo "Building Tempest V11 from the uploaded compact archive."
