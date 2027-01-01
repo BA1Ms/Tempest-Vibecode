@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "tempestslime",
+  "version": "${version}",
+  "name": "Tempest Slime (unofficial fan mod)",
+  "description": "Slime-demon-lord powers inspired by Rimuru Tempest. Type /rimuru awaken.",
+  "license": "CC0-1.0",
+  "environment": "*",
+  "entrypoints": { "main": ["com.example.tempest.TempestMod"] },
+  "depends": { "fabricloader": ">=0.20.1", "minecraft": "~26.3", "java": ">=25", "fabric-api": "*" }
+}
