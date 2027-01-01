@@ -3,9 +3,6 @@ on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: tempest-slime-26.3
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -16,4 +13,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: mod
-          path: tempest-slime-26.3/build/libs/*.jar
+          path: build/libs/*.jar
